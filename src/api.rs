@@ -138,7 +138,9 @@ impl Api {
             return Err((429, "rate limited — try again in a moment".into()));
         }
         if !st.is_success() {
-            return Err((st.as_u16(), format!("{path}: {st}")));
+            let body: Value = r.json().await.unwrap_or(Value::Null);
+            let detail = find_message(&body).map(|m| format!(" — {m}")).unwrap_or_default();
+            return Err((st.as_u16(), format!("{path}: {st}{detail}")));
         }
         let text = r.text().await.map_err(|e| (0, e.to_string()))?;
         Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
