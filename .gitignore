@@ -1,1 +1,20 @@
+# Rust
 /target
+**/*.rs.bk
+
+# Sekrety (token bota)
+.env
+.env.*
+*.token
+
+# Logi
+*.log
+
+# Edytory / IDE
+.vscode/
+.idea/
+*.swp
+*~
+
+# System
+.DS_Store
