@@ -1,31 +1,35 @@
 # femcord
 
-Minimalistyczny klient Discorda z GUI, napisany w Rust ([egui](https://github.com/emilk/egui)).
+A minimalist Discord client with a GUI, written in Rust ([egui](https://github.com/emilk/egui)).
 
-## Funkcje
-- lista serwerów (z kategoriami kanałów) i wiadomości prywatne / grupowe
-- wiadomości na żywo przez gateway, historia i „Wczytaj starsze”
-- wysyłanie, odpowiadanie, edytowanie i usuwanie własnych wiadomości
-- załączniki: obrazki wyświetlane w oknie, reszta jako linki
-- oznaczanie nieprzeczytanych kanałów
-- token zapamiętywany w `~/.config/femcord/token` (uprawnienia 0600)
+## Features
+- server list (with channel categories) and direct / group messages
+- live messages via the gateway, history and "Load older"
+- send, reply, edit and delete your own messages
+- attachments: images are shown inline, other files as links
+- unread channel markers
+- login with email & password (incl. 2FA) or with a token
+- token is remembered in `~/.config/femcord/token` (mode 0600); your password is never stored
 
-Nie ma (jeszcze): głosu/wideo, reakcji, markdownu, awatarów, wątków i for.
+Not implemented (yet): voice/video, reactions, markdown, avatars, threads and forums.
 
-## Budowanie
+## Build
 ```
 cargo run --release
 ```
-Nie wymaga bibliotek systemowych (TLS przez rustls).
+No system libraries required (TLS via rustls).
 
-## Logowanie
-Przy pierwszym uruchomieniu wklej token. Możesz też podać go w `DISCORD_TOKEN`.
-Token bota wpisz jako `Bot TWÓJ_TOKEN` (włącz intent *Message Content*).
+## Logging in
+- **Email & password** — supports two-factor codes. Discord frequently demands a
+  captcha for this kind of login; femcord cannot solve it, so in that case it asks
+  you to use a token instead.
+- **Token** — paste it on the Token tab, or set `DISCORD_TOKEN`. For a bot, enter
+  `Bot YOUR_TOKEN` (enable the *Message Content* intent).
 
-## ⚠️ Uwaga
-Logowanie tokenem konta użytkownika w niestandardowym kliencie jest niezgodne
-z [regulaminem Discorda](https://discord.com/terms) i może skutkować zablokowaniem konta.
-Używasz na własne ryzyko. Nigdy nie udostępniaj swojego tokena.
+## ⚠️ Warning
+Using a user account in a third-party client violates the
+[Discord Terms of Service](https://discord.com/terms) and may get the account
+banned. Use at your own risk, and never share your token.
 
-## Licencja
+## License
 MIT

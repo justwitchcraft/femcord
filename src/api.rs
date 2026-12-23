@@ -1,4 +1,4 @@
-//! REST + gateway Discorda. Działa w tle (tokio), do UI wysyła `Event`y.
+//! Discord REST + gateway. Runs in the background (tokio) and sends `Event`s to the UI.
 
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -9,7 +9,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
 
 const API: &str = "https://discord.com/api/v9";
 const GATEWAY: &str = "wss://gateway.discord.gg/?v=9&encoding=json";
-// GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT (tylko dla botów)
+// GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT (bots only)
 const BOT_INTENTS: u64 = (1 << 9) | (1 << 12) | (1 << 15);
 
 #[derive(Deserialize, Clone, Debug)]
@@ -112,7 +112,7 @@ struct Ui {
 }
 
 impl Ui {
-    /// Zwraca false, gdy UI już nie istnieje (np. wylogowanie).
+    /// Returns false when the UI is gone (e.g. after logout).
     fn emit(&self, e: Event) -> bool {
         let ok = self.tx.send(e).is_ok();
         self.ctx.request_repaint();
@@ -135,7 +135,7 @@ impl Api {
         let r = req.send().await.map_err(|e| (0, e.to_string()))?;
         let st = r.status();
         if st.as_u16() == 429 {
-            return Err((429, "rate limit — spróbuj za chwilę".into()));
+            return Err((429, "rate limited — try again in a moment".into()));
         }
         if !st.is_success() {
             return Err((st.as_u16(), format!("{path}: {st}")));
@@ -159,7 +159,7 @@ pub fn spawn(
 ) {
     let ui = Ui { tx, ctx };
     let api = Api {
-        http: reqwest::Client::builder().user_agent("femcord/0.2").build().expect("http client"),
+        http: reqwest::Client::builder().user_agent("femcord/0.3").build().expect("http client"),
         auth: token.clone(),
     };
 
@@ -245,7 +245,7 @@ async fn gateway(token: String, ui: Ui) {
             Ok(Stop::UiGone) => return,
             Ok(Stop::Reconnect) => {}
             Err(e) => {
-                if !ui.emit(Event::Status(format!("gateway: {e} — ponawiam…"))) {
+                if !ui.emit(Event::Status(format!("gateway: {e} — retrying…"))) {
                     return;
                 }
             }
@@ -301,7 +301,7 @@ async fn session(token: &str, ui: &Ui) -> Result<Stop, Box<dyn std::error::Error
                     Some(0) => {
                         let d = v["d"].clone();
                         let alive = match v["t"].as_str() {
-                            Some("READY") => ui.emit(Event::Status("połączono".into())),
+                            Some("READY") => ui.emit(Event::Status("connected".into())),
                             Some("MESSAGE_CREATE") => match serde_json::from_value::<Message>(d) {
                                 Ok(m) => ui.emit(Event::New(m)),
                                 Err(_) => true,
@@ -320,4 +320,67 @@ async fn session(token: &str, ui: &Ui) -> Result<Stop, Box<dyn std::error::Error
             }
         }
     }
+}
+
+// ---------- Email / password login ----------
+
+pub enum LoginResult {
+    Token(String),
+    Mfa { ticket: String },
+    Captcha,
+    Error(String),
+}
+
+fn find_message(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(m) => {
+            if let Some(Value::String(s)) = m.get("message") {
+                return Some(s.clone());
+            }
+            m.values().find_map(find_message)
+        }
+        Value::Array(a) => a.iter().find_map(find_message),
+        _ => None,
+    }
+}
+
+async fn auth_request(path: &str, body: Value) -> LoginResult {
+    let http = match reqwest::Client::builder().user_agent("femcord/0.3").build() {
+        Ok(h) => h,
+        Err(e) => return LoginResult::Error(e.to_string()),
+    };
+    let r = match http.post(format!("{API}{path}")).json(&body).send().await {
+        Ok(r) => r,
+        Err(e) => return LoginResult::Error(e.to_string()),
+    };
+    let status = r.status();
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    if v.get("captcha_key").is_some() {
+        return LoginResult::Captcha;
+    }
+    if let Some(t) = v["token"].as_str() {
+        return LoginResult::Token(t.to_string());
+    }
+    if v["mfa"].as_bool() == Some(true) {
+        if let Some(t) = v["ticket"].as_str() {
+            return LoginResult::Mfa { ticket: t.to_string() };
+        }
+    }
+    LoginResult::Error(find_message(&v).unwrap_or_else(|| format!("login failed ({status})")))
+}
+
+pub async fn login(email: String, password: String) -> LoginResult {
+    auth_request(
+        "/auth/login",
+        json!({ "login": email, "password": password, "undelete": false, "login_source": null, "gift_code_sku_id": null }),
+    )
+    .await
+}
+
+pub async fn login_mfa(ticket: String, code: String) -> LoginResult {
+    auth_request(
+        "/auth/mfa/totp",
+        json!({ "code": code, "ticket": ticket, "login_source": null, "gift_code_sku_id": null }),
+    )
+    .await
 }

@@ -2,7 +2,7 @@
 name = "femcord"
 version = "0.2.0"
 edition = "2021"
-description = "Minimalistyczny klient Discorda z GUI"
+description = "A minimalist Discord client with a GUI"
 license = "MIT"
 
 [dependencies]

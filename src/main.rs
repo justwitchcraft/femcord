@@ -1,6 +1,6 @@
 mod api;
 
-use api::{Channel, Cmd, Event, Guild, Message, User};
+use api::{Channel, Cmd, Event, Guild, LoginResult, Message, User};
 use eframe::egui::{self, Color32, RichText};
 use std::{
     collections::{HashMap, HashSet},
@@ -16,6 +16,12 @@ struct Backend {
     ev: Receiver<Event>,
 }
 
+#[derive(PartialEq, Clone, Copy)]
+enum LoginMode {
+    Password,
+    Token,
+}
+
 enum Act {
     Reply(Message),
     Edit(Message),
@@ -27,6 +33,13 @@ struct App {
     rt: tokio::runtime::Runtime,
     backend: Option<Backend>,
     token_input: String,
+    login_mode: LoginMode,
+    email: String,
+    password: String,
+    mfa_ticket: Option<String>,
+    mfa_code: String,
+    login_busy: bool,
+    login_rx: Option<Receiver<LoginResult>>,
     pending_token: Option<String>,
     login_msg: String,
     me: Option<User>,
@@ -92,6 +105,13 @@ impl App {
             rt,
             backend: None,
             token_input: String::new(),
+            login_mode: LoginMode::Password,
+            email: String::new(),
+            password: String::new(),
+            mfa_ticket: None,
+            mfa_code: String::new(),
+            login_busy: false,
+            login_rx: None,
             pending_token: None,
             login_msg: String::new(),
             me: None,
@@ -192,7 +212,7 @@ impl App {
             }
             Event::AuthFailed => {
                 self.logout();
-                self.login_msg = "Nieprawidłowy token albo sesja wygasła.".into();
+                self.login_msg = "Invalid token or the session has expired.".into();
             }
             Event::Guilds(g) => self.guilds = g,
             Event::Dms(d) => self.dms = d,
@@ -244,33 +264,120 @@ impl App {
         }
     }
 
+    fn start_login(&mut self, ctx: &egui::Context, mfa: bool) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        let (email, password) = (self.email.clone(), self.password.clone());
+        let (ticket, code) = (self.mfa_ticket.clone().unwrap_or_default(), self.mfa_code.trim().to_string());
+        self.rt.spawn(async move {
+            let r = if mfa { api::login_mfa(ticket, code).await } else { api::login(email, password).await };
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+        self.login_rx = Some(rx);
+        self.login_busy = true;
+        self.login_msg.clear();
+    }
+
+    fn poll_login(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.login_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.login_rx = None;
+        self.login_busy = false;
+        match r {
+            LoginResult::Token(t) => {
+                self.password.clear();
+                self.mfa_ticket = None;
+                self.mfa_code.clear();
+                self.connect(t, ctx);
+            }
+            LoginResult::Mfa { ticket } => self.mfa_ticket = Some(ticket),
+            LoginResult::Captcha => {
+                self.login_msg = "Discord requires a captcha for this login. Use the Token tab instead.".into();
+            }
+            LoginResult::Error(e) => self.login_msg = e,
+        }
+    }
+
     fn login_ui(&mut self, ctx: &egui::Context) {
-        let mut submit = None;
+        let mut submit_token = None;
+        let mut start: Option<bool> = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() / 3.0);
+                ui.add_space(ui.available_height() / 4.0);
                 ui.heading("femcord");
                 ui.add_space(8.0);
-                ui.weak("Wklej token (dla bota: „Bot TOKEN”)");
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.token_input)
-                        .password(true)
-                        .desired_width(360.0)
-                        .hint_text("token"),
-                );
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Zaloguj").clicked() || enter {
-                    let t = self.token_input.trim().trim_matches('"').to_string();
-                    if !t.is_empty() {
-                        submit = Some(t);
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 190.0).max(0.0) / 2.0);
+                    ui.selectable_value(&mut self.login_mode, LoginMode::Password, "Email & password");
+                    ui.selectable_value(&mut self.login_mode, LoginMode::Token, "Token");
+                });
+                ui.add_space(8.0);
+                match self.login_mode {
+                    LoginMode::Token => {
+                        ui.weak("Paste your token (for a bot: \"Bot TOKEN\")");
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.token_input)
+                                .password(true)
+                                .desired_width(360.0)
+                                .hint_text("token"),
+                        );
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button("Log in").clicked() || enter {
+                            let t = self.token_input.trim().trim_matches('"').to_string();
+                            if !t.is_empty() {
+                                submit_token = Some(t);
+                            }
+                        }
                     }
+                    LoginMode::Password if self.mfa_ticket.is_some() => {
+                        ui.weak("Two-factor authentication: enter the code from your app");
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.mfa_code)
+                                .desired_width(360.0)
+                                .hint_text("123456"),
+                        );
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (ui.add_enabled(!self.login_busy, egui::Button::new("Verify")).clicked() || enter)
+                            && !self.login_busy
+                            && !self.mfa_code.trim().is_empty()
+                        {
+                            start = Some(true);
+                        }
+                        if ui.small_button("back").clicked() {
+                            self.mfa_ticket = None;
+                            self.mfa_code.clear();
+                        }
+                    }
+                    LoginMode::Password => {
+                        ui.add(egui::TextEdit::singleline(&mut self.email).desired_width(360.0).hint_text("email"));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.password)
+                                .password(true)
+                                .desired_width(360.0)
+                                .hint_text("password"),
+                        );
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (ui.add_enabled(!self.login_busy, egui::Button::new("Log in")).clicked() || enter)
+                            && !self.login_busy
+                            && !self.email.trim().is_empty()
+                            && !self.password.is_empty()
+                        {
+                            start = Some(false);
+                        }
+                    }
+                }
+                if self.login_busy {
+                    ui.spinner();
                 }
                 if !self.login_msg.is_empty() {
                     ui.colored_label(Color32::LIGHT_RED, &self.login_msg);
                 }
             });
         });
-        if let Some(t) = submit {
+        if let Some(mfa) = start {
+            self.start_login(ctx, mfa);
+        }
+        if let Some(t) = submit_token {
             self.token_input.clear();
             self.login_msg.clear();
             self.connect(t, ctx);
@@ -288,7 +395,7 @@ impl App {
                 if let Some(me) = &self.me {
                     ui.strong(me.name());
                 }
-                if ui.small_button("wyloguj").clicked() {
+                if ui.small_button("log out").clicked() {
                     logout = true;
                 }
             });
@@ -297,7 +404,7 @@ impl App {
             }
             ui.separator();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                egui::CollapsingHeader::new("Wiadomości prywatne").default_open(true).show(ui, |ui| {
+                egui::CollapsingHeader::new("Direct messages").default_open(true).show(ui, |ui| {
                     for c in &self.dms {
                         let t = c.title();
                         let mut text = RichText::new(&t);
@@ -312,7 +419,7 @@ impl App {
                 for g in &self.guilds {
                     egui::CollapsingHeader::new(&g.name).id_salt(&g.id).show(ui, |ui| {
                         let Some(chs) = self.gchannels.get(&g.id) else {
-                            ui.weak("ładowanie…");
+                            ui.weak("loading…");
                             if !self.requested.contains(&g.id) {
                                 want.push(g.id.clone());
                             }
@@ -368,7 +475,7 @@ impl App {
     fn chat(&mut self, ctx: &egui::Context) {
         let Some((cid, title)) = self.current.clone() else {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.centered_and_justified(|ui| ui.weak("Wybierz kanał z listy po lewej"));
+                ui.centered_and_justified(|ui| ui.weak("Pick a channel from the list on the left"));
             });
             return;
         };
@@ -379,19 +486,19 @@ impl App {
             ui.add_space(4.0);
             if let Some(r) = &self.reply {
                 ui.horizontal(|ui| {
-                    ui.weak(format!("odpowiadasz do {}", r.author.name()));
-                    cancel |= ui.small_button("anuluj").clicked();
+                    ui.weak(format!("replying to {}", r.author.name()));
+                    cancel |= ui.small_button("cancel").clicked();
                 });
             } else if self.editing.is_some() {
                 ui.horizontal(|ui| {
-                    ui.weak("edytujesz wiadomość");
-                    cancel |= ui.small_button("anuluj").clicked();
+                    ui.weak("editing message");
+                    cancel |= ui.small_button("cancel").clicked();
                 });
             }
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.input)
                     .desired_width(f32::INFINITY)
-                    .hint_text("napisz wiadomość…"),
+                    .hint_text("write a message…"),
             );
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let t = self.input.trim().to_string();
@@ -417,12 +524,12 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let Some(msgs) = self.messages.get(&cid) else {
-                        ui.weak("ładowanie…");
+                        ui.weak("loading…");
                         return;
                     };
                     if msgs.len() >= PAGE && !self.no_more.contains(&cid) {
                         if let Some(first) = msgs.first() {
-                            if ui.button("Wczytaj starsze").clicked() {
+                            if ui.button("Load older").clicked() {
                                 act = Some(Act::Older(first.id.clone()));
                             }
                         }
@@ -442,17 +549,17 @@ impl App {
                                 ui.label(RichText::new(m.author.name()).strong().color(author_color(&m.author.id)));
                                 ui.label(RichText::new(fmt_time(&m.timestamp)).small().weak());
                                 if m.edited_timestamp.is_some() {
-                                    ui.label(RichText::new("(edytowano)").small().weak());
+                                    ui.label(RichText::new("(edited)").small().weak());
                                 }
                                 if hovered {
-                                    if ui.small_button("odpowiedz").clicked() {
+                                    if ui.small_button("reply").clicked() {
                                         act = Some(Act::Reply(m.clone()));
                                     }
                                     if m.author.id == my_id {
-                                        if ui.small_button("edytuj").clicked() {
+                                        if ui.small_button("edit").clicked() {
                                             act = Some(Act::Edit(m.clone()));
                                         }
-                                        if ui.small_button("usuń").clicked() {
+                                        if ui.small_button("delete").clicked() {
                                             act = Some(Act::Delete(m.id.clone()));
                                         }
                                     }
@@ -510,6 +617,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        self.poll_login(ctx);
         if self.backend.is_none() {
             self.login_ui(ctx);
             return;
