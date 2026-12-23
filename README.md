@@ -23,7 +23,7 @@ Przy pierwszym uruchomieniu wklej token. Możesz też podać go w `DISCORD_TOKEN
 Token bota wpisz jako `Bot TWÓJ_TOKEN` (włącz intent *Message Content*).
 
 ## ⚠️ Uwaga
-Logowanie tokenem konta użytkownika w niestandardowym kkliencie jest niezgodne
+Logowanie tokenem konta użytkownika w niestandardowym kliencie jest niezgodne
 z [regulaminem Discorda](https://discord.com/terms) i może skutkować zablokowaniem konta.
 Używasz na własne ryzyko. Nigdy nie udostępniaj swojego tokena.
 
